@@ -1,0 +1,170 @@
+
+# =========================================================
+# ENVIRONMENT VARIABLES & SECRETS
+# =========================================================
+.env
+.env.*
+!.env.example
+!.env.template
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials/
+*_secret
+*_credentials
+
+# =========================================================
+# PYTHON
+# =========================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+.python-version
+
+# Python build / distribution
+build/
+dist/
+wheels/
+*.egg
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# Virtual environments
+myenv/
+venv/
+.venv/
+env/
+ENV/
+virtualenv/
+.conda/
+
+# Python tooling
+.pytest_cache/
+.mypy_cache/
+.dmypy.json
+.pyre/
+.ruff_cache/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+nosetests.xml
+test-results/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# =========================================================
+# IDEs & EDITORS
+# =========================================================
+# VS Code
+.vscode/
+*.code-workspace
+
+# JetBrains: PyCharm, IntelliJ, WebStorm
+.idea/
+*.iml
+
+# Vim
+*.swp
+*.swo
+*~
+
+# Emacs
+*~
+
+# =========================================================
+# OPERATING SYSTEM FILES
+# =========================================================
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100/
+.Trashes/
+
+# Linux
+.directory
+.Trash-*/
+
+# =========================================================
+# LOGS & TEMPORARY FILES
+# =========================================================
+*.log
+logs/
+log/
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*.orig
+
+# =========================================================
+# DATABASES & LOCAL DATA
+# =========================================================
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.sql.gz
+database_data/
+postgres_data/
+redis_data/
+
+# =========================================================
+# DOCKER & LOCAL RUNTIME DATA
+# =========================================================
+# Local volumes and runtime state
+.docker/
+docker-data/
+volumes/
+
+# =========================================================
+# TESTING & PERFORMANCE OUTPUT
+# =========================================================
+.pytest_cache/
+.coverage
+htmlcov/
+coverage/
+.prof
+.profraw
+*.prof
+benchmark-results/
+load-test-results/
+artifacts/
+
+# =========================================================
+# CELERY / WORKER RUNTIME
+# =========================================================
+celerybeat-schedule
+celerybeat.pid
+
+# =========================================================
+# GENERATED DOCUMENTATION
+# =========================================================
+site/
+docs/_build/
+
+# =========================================================
+# LOCAL CONFIGURATION
+# =========================================================
+.envrc
+.direnv/
+```
