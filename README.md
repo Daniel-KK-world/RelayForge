@@ -53,8 +53,8 @@ Design documentation is developed alongside the implementation.
 - [x] Non-functional requirements
 - [x] Data entities and schema design
 - [x] API specification
-- [ ] Architecture and workflow diagrams
-- [ ] Database implementation
+- [x] Architecture and workflow diagrams
+- [x] Database implementation
 - [ ] Event ingestion and idempotency
 - [ ] Transactional outbox and queue relay
 - [ ] Background delivery workers
