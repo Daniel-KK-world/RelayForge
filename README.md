@@ -9,7 +9,7 @@ Built with **Python, FastAPI, PostgreSQL, and Redis**, the project explores the 
 
 > **Status: In Development**
 >
-> RelayForge is being designed and implemented incrementally. The core schema and idempotent event ingestion path are live. Delivery workers and retry/recovery machinery are in progress.
+> RelayForge is being designed and implemented incrementally. The core schema, idempotent event ingestion, and subscription-driven fan-out are live. Background delivery workers and retry/recovery machinery are in progress.
 
 ## System Architecture
 
@@ -73,7 +73,22 @@ uvicorn app.main:app --reload
 
 The API is now available at `http://localhost:8000`, with Swagger documentation at `http://localhost:8000/docs`.
 
-### Verify Ingestion Works
+### Verify Ingestion and Fan-Out
+
+#### 1. Register an endpoint
+
+Register a webhook endpoint subscribed to `payment.succeeded`.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/endpoints \
+  -H "Authorization: Bearer rf_live_testkey123" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://example.com/webhook","event_types":["payment.succeeded"]}'
+```
+
+#### 2. Send an event
+
+Send an event matching the endpoint's subscription.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/events \
@@ -83,7 +98,20 @@ curl -X POST http://localhost:8000/api/v1/events \
   -d '{"type":"payment.succeeded","payload":{"amount":4999}}'
 ```
 
-Returns `202 Accepted` on the first call, and `200 OK` with `Idempotent-Replay: true` on duplicate requests.
+The first request returns `202 Accepted` with `delivery_count: 1`, indicating that a delivery record was created for the subscribed endpoint.
+
+Repeating the request with the same idempotency key returns `200 OK` with `Idempotent-Replay: true` and the same `delivery_count`, without creating duplicate event or delivery records.
+
+#### 3. Inspect the database
+
+Verify that delivery and outbox records were persisted.
+
+```bash
+docker exec -it relayforge-postgres-1 psql -U relayforge -d relayforge \
+  -c "SELECT count(*) FROM deliveries; SELECT count(*) FROM outbox;"
+```
+
+This provides a quick way to inspect the records created during event ingestion and transactional fan-out.
 
 ## Project Documentation
 
@@ -106,8 +134,9 @@ Design documentation is developed alongside the implementation.
 - [x] Database implementation (Alembic migrations, 7 core tables)
 - [x] API key authentication (hashed keys)
 - [x] Event ingestion and idempotency (`POST /api/v1/events`)
-- [ ] Endpoint and subscription management
-- [ ] Transactional outbox and queue relay
+- [x] Endpoint and subscription management (`POST/GET/DELETE /api/v1/endpoints`)
+- [x] Transactional fan-out (event + deliveries + outbox in one transaction)
+- [ ] Outbox relay (DB → Redis)
 - [ ] Background delivery workers
 - [ ] Retry and dead-letter processing
 - [ ] Security signing (HMAC-SHA256) and observability
