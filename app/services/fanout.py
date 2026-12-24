@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime, timezone
+from sqlalchemy import text
 from sqlalchemy.orm import Session
-from app.models import Delivery, Endpoint, Outbox, Subscription
+from app.models import Delivery, Outbox
 
 
 def fan_out_event(db: Session, event) -> int:
@@ -10,34 +11,37 @@ def fan_out_event(db: Session, event) -> int:
     Must be called inside the same transaction as the Event insert.
     Returns the number of deliveries created.
     """
-    # For now: exact match on event_type_pattern.
-    # Later: support glob like "payment.*"
-    subs = (
-        db.query(Subscription)
-        .join(Endpoint)
-        .filter(
-            Endpoint.application_id == event.application_id,
-            Endpoint.status == "active",
-            Subscription.active == True,  # noqa: E712
-            Subscription.event_type_pattern == event.event_type,
-        )
-        .all()
-    )
+    subs = db.execute(
+        text("""
+            SELECT s.id AS subscription_id, s.endpoint_id
+            FROM subscriptions s
+            JOIN endpoints e ON e.id = s.endpoint_id
+            WHERE e.application_id = :app_id
+              AND e.status = 'active'
+              AND s.active = true
+              AND s.event_type_pattern = :event_type
+        """),
+        {
+            "app_id": str(event.application_id),
+            "event_type": event.event_type,
+        },
+    ).fetchall()
 
     now = datetime.now(timezone.utc)
     count = 0
     for sub in subs:
         delivery_id = uuid.uuid4()
-        delivery = Delivery(
-            id=delivery_id,
-            event_id=event.id,
-            endpoint_id=sub.endpoint_id,
-            subscription_id=sub.id,
-            status="pending",
-            attempt_count=0,
-            next_attempt_at=now,
+        db.add(
+            Delivery(
+                id=delivery_id,
+                event_id=event.id,
+                endpoint_id=sub.endpoint_id,
+                subscription_id=sub.subscription_id,
+                status="pending",
+                attempt_count=0,
+                next_attempt_at=now,
+            )
         )
-        db.add(delivery)
         db.add(
             Outbox(
                 delivery_id=delivery_id,
