@@ -9,7 +9,9 @@ Built with **Python, FastAPI, PostgreSQL, and Redis**, the project explores the 
 
 > **Status: In Development**
 >
-> RelayForge is being designed and implemented incrementally. The core schema, idempotent event ingestion, and subscription-driven fan-out are live. Background delivery workers and retry/recovery machinery are in progress.
+> The core delivery pipeline is live end-to-end: ingestion → fan-out → transactional outbox → relay → worker → signed HTTP delivery, with idempotency, retries, and dead-lettering.
+>
+> Next up: lease-expiry reaper, replay API, visibility endpoints, and load/chaos tests.
 
 ## System Architecture
 
@@ -58,7 +60,7 @@ source myenv/bin/activate
 
 pip install -r requirements.txt
 
-# 3. Copy environment template and adjust if needed
+# 3. Copy environment template
 cp .env.example .env
 
 # 4. Run database migrations
@@ -73,45 +75,88 @@ uvicorn app.main:app --reload
 
 The API is now available at `http://localhost:8000`, with Swagger documentation at `http://localhost:8000/docs`.
 
-### Verify Ingestion and Fan-Out
+### Run the Delivery Engine
 
-#### 1. Register an endpoint
+Open two additional terminals while keeping the API running in the first.
 
-Register a webhook endpoint subscribed to `payment.succeeded`.
+**Terminal 2: Start the outbox relay**
+
+Moves unpublished outbox records from PostgreSQL into Redis.
+
+```bash
+python -u -m app.relay
+```
+
+**Terminal 3: Start a delivery worker**
+
+Claims deliveries, signs outgoing requests, delivers webhooks, and records delivery attempts.
+
+```bash
+python -u -m app.worker --id worker-1
+```
+
+### Verify Ingestion and Delivery End-to-End
+
+#### 1. Register a webhook endpoint
+
+Register an endpoint subscribed to `order.shipped`.
+
+Use your own webhook.site URL or another HTTP endpoint capable of receiving POST requests.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/endpoints \
   -H "Authorization: Bearer rf_live_testkey123" \
   -H "Content-Type: application/json" \
-  -d '{"url":"https://example.com/webhook","event_types":["payment.succeeded"]}'
+  -d '{"url":"https://webhook.site/<your-id>","event_types":["order.shipped"]}'
 ```
+
+Replace `<your-id>` with your actual webhook.site identifier.
 
 #### 2. Send an event
 
-Send an event matching the endpoint's subscription.
+Send an event matching the endpoint subscription.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/events \
   -H "Authorization: Bearer rf_live_testkey123" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: test-key-001" \
-  -d '{"type":"payment.succeeded","payload":{"amount":4999}}'
+  -d '{"type":"order.shipped","payload":{"order_id":"o1","carrier":"DHL"}}'
 ```
 
 The first request returns `202 Accepted` with `delivery_count: 1`, indicating that a delivery record was created for the subscribed endpoint.
 
 Repeating the request with the same idempotency key returns `200 OK` with `Idempotent-Replay: true` and the same `delivery_count`, without creating duplicate event or delivery records.
 
-#### 3. Inspect the database
+#### 3. Inspect the webhook delivery
 
-Verify that delivery and outbox records were persisted.
+Within approximately 2 seconds, the worker should POST the event to your registered endpoint.
+
+The outgoing request includes the following signed headers:
+
+```text
+RelayForge-Event-Id: <event-uuid>
+RelayForge-Delivery-Id: <delivery-uuid>
+RelayForge-Attempt: 1
+RelayForge-Timestamp: <unix-timestamp>
+RelayForge-Signature: t=<unix-timestamp>,v1=<hmac-sha256>
+```
+
+These headers provide delivery identification, attempt information, timestamp context, and an HMAC-SHA256 signature for webhook verification.
+
+#### 4. Verify delivery state
+
+Inspect the latest delivery records in PostgreSQL.
 
 ```bash
 docker exec -it relayforge-postgres-1 psql -U relayforge -d relayforge \
-  -c "SELECT count(*) FROM deliveries; SELECT count(*) FROM outbox;"
+  -c "SELECT status, attempt_count, last_status_code FROM deliveries ORDER BY id DESC LIMIT 5;"
 ```
 
-This provides a quick way to inspect the records created during event ingestion and transactional fan-out.
+Expected results:
+
+- `succeeded | 1 | 200` — successful delivery to a healthy endpoint.
+- `dead_letter | 1 | <4xx>` — a non-retryable HTTP failure.
 
 ## Project Documentation
 
@@ -136,11 +181,14 @@ Design documentation is developed alongside the implementation.
 - [x] Event ingestion and idempotency (`POST /api/v1/events`)
 - [x] Endpoint and subscription management (`POST/GET/DELETE /api/v1/endpoints`)
 - [x] Transactional fan-out (event + deliveries + outbox in one transaction)
-- [ ] Outbox relay (DB → Redis)
-- [ ] Background delivery workers
-- [ ] Retry and dead-letter processing
-- [ ] Security signing (HMAC-SHA256) and observability
-- [ ] Testing and deployment
+- [x] Outbox relay (PostgreSQL outbox → Redis ready queue)
+- [x] Background delivery workers (atomic claim, HMAC signing, attempt recording)
+- [x] Retry classification and dead-lettering
+- [ ] Lease-expiry reaper (worker crash recovery)
+- [ ] Dead-letter replay API and delivery visibility endpoints
+- [ ] Observability (Prometheus metrics, structured logs)
+- [ ] Load testing, chaos testing, and measured reliability numbers
+- [ ] Dockerfile and full containerized deployment
 
 ---
 
