@@ -154,13 +154,21 @@ def process_one(db, worker_id: str, delivery_id: str) -> bool:
         delivery.next_attempt_at = finished + timedelta(seconds=delay)
         delivery.last_status_code = status_code
         delivery.last_error_class = error_class
-        db.add(
-            Outbox(
-                delivery_id=delivery.id,
-                available_at=delivery.next_attempt_at,
-                published_at=None,
-            )
+
+        existing_outbox = (
+            db.query(Outbox).filter(Outbox.delivery_id == delivery.id).first()
         )
+        if existing_outbox:
+            existing_outbox.published_at = None
+            existing_outbox.available_at = delivery.next_attempt_at
+        else:
+            db.add(
+                Outbox(
+                    delivery_id=delivery.id,
+                    available_at=delivery.next_attempt_at,
+                    published_at=None,
+                )
+            )
     else:
         delivery.status = "dead_letter"
         delivery.completed_at = finished
@@ -171,6 +179,12 @@ def process_one(db, worker_id: str, delivery_id: str) -> bool:
     delivery.lease_expires_at = None
 
     db.commit()
+
+    print(
+        f"[{worker_id}] delivery {delivery.id} -> {delivery.status} "
+        f"(attempt {delivery.attempt_count}, status={status_code}, error={error_class})",
+        flush=True,
+    )
     return True
 
 
@@ -194,11 +208,15 @@ def main():
                     continue
 
                 for delivery_id in due:
-                    redis_client.zrem(READY_QUEUE, delivery_id)
                     try:
-                        process_one(db, worker_id, delivery_id)
+                        processed = process_one(db, worker_id, delivery_id)
+                        if processed:
+                            redis_client.zrem(READY_QUEUE, delivery_id)
                     except Exception as e:
-                        print(f"[{worker_id}] error processing {delivery_id}: {e}", flush=True)
+                        print(
+                            f"[{worker_id}] error processing {delivery_id}: {e}",
+                            flush=True,
+                        )
                         db.rollback()
             except Exception as e:
                 print(f"[{worker_id}] loop error: {e}", flush=True)
