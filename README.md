@@ -7,11 +7,13 @@ RelayForge is an asynchronous webhook delivery platform designed to handle event
 
 Built with **Python, FastAPI, PostgreSQL, and Redis**, the project explores the engineering challenges behind reliable event-driven systems, including transactional outboxes, worker orchestration, idempotency, delivery guarantees, and observability.
 
-> **Status: Core Engine Complete**
+> **Status: Core Engine Complete + Observable**
 >
-> The core delivery pipeline is built and verified end-to-end: ingestion → transactional fan-out → outbox relay → worker → HMAC-signed delivery → retries → dead-lettering → lease recovery.
+> The delivery pipeline is built and verified end-to-end:
 >
-> The next phase focuses on delivery visibility, observability, and load/chaos testing.
+> Ingestion → Transactional Fan-out → Outbox Relay → Worker → HMAC-Signed Delivery → Retries → Dead-Lettering → Lease Recovery → Replay → Live Metrics.
+>
+> Containerization and load/chaos testing are next.
 
 ## System Architecture
 
@@ -19,48 +21,56 @@ The architecture illustrates how RelayForge handles event ingestion, asynchronou
 
 ![RelayForge Architecture](docs/diagrams/architecture/RelayForge_docs_relay_forge_architecture.svg)
 
-## Core Engineering Concepts (All Implemented & Verified)
+## Core Engineering Concepts
+
+All core capabilities below are implemented and verified.
 
 - **Asynchronous Processing:** Event ingestion returns immediately; delivery happens in background workers.
-- **Transactional Outbox:** Events, deliveries, and outbox rows are committed in one database transaction, avoiding dual-write inconsistencies.
-- **At-Least-Once Delivery:** Honest delivery semantics; consumers can deduplicate using stable event IDs.
-- **Worker Leasing:** Atomic conditional claims prevent concurrent double-processing; expired leases are recovered by the reaper.
-- **Retry & Dead-Letter Handling:** Exponential backoff with jitter for transient errors; immediate dead-lettering for non-retryable 4xx responses; maximum attempts enforced.
+- **Transactional Outbox:** Events, deliveries, and outbox rows are committed in one database transaction, avoiding the dual-write problem.
+- **At-Least-Once Delivery:** Honest delivery semantics; consumers deduplicate using stable event IDs.
+- **Worker Leasing:** Atomic conditional claims prevent concurrent workers from processing the same active delivery; expired leases are requeued by the reaper.
+- **Retry & Dead-Letter Handling:** Exponential backoff with jitter for transient errors, immediate dead-lettering for non-retryable 4xx responses, and enforced maximum attempts.
 - **Webhook Security:** Outbound requests are signed with HMAC-SHA256 over the timestamp and request body.
 - **Idempotency:** Producer-supplied idempotency keys prevent duplicate event creation at the database level.
-- **Crash Recovery:** The reaper requeues deliveries abandoned by dead workers.
+- **Crash Recovery:** The reaper recovers and requeues deliveries abandoned by dead workers.
+- **Delivery Visibility & Replay:** Inspect delivery state and full attempt history, and manually replay dead-lettered deliveries.
+- **Observability:** Prometheus `/metrics` endpoint exposes live delivery and queue state.
 
 ## Technology Stack
 
 | Component | Technology |
-| --- | --- |
+|---|---|
 | API | Python, FastAPI |
 | Database | PostgreSQL |
 | Queue | Redis |
 | Background Processing | Python Workers |
 | Monitoring | Prometheus |
 
-## Getting Started (Local Development)
+## Getting Started
 
 ### Prerequisites
 
-- Docker + Docker Compose
+- Docker and Docker Compose
 - Python 3.11+
 
 ### Setup
 
 ```bash
-# 1. Start Postgres and Redis
+# 1. Start PostgreSQL and Redis
 docker compose up -d
 
-# 2. Create a virtualenv and install dependencies
+# 2. Create a virtual environment and install dependencies
 python -m venv myenv
+
+# Linux/macOS
 source myenv/bin/activate
-# Windows: myenv\Scripts\activate
+
+# Windows
+myenv\Scripts\activate
 
 pip install -r requirements.txt
 
-# 3. Copy environment template
+# 3. Copy the environment template
 cp .env.example .env
 
 # 4. Run database migrations
@@ -70,9 +80,9 @@ alembic upgrade head
 python -m scripts.seed
 ```
 
-### Run the Stack (4 Terminals)
+### Run the Stack
 
-Start each component in a separate terminal.
+Open four separate terminals and activate the virtual environment in each.
 
 **Terminal 1: API**
 
@@ -80,23 +90,23 @@ Start each component in a separate terminal.
 uvicorn app.main:app --reload
 ```
 
-**Terminal 2: Outbox relay**
+**Terminal 2: Outbox Relay**
 
-Moves unpublished outbox records from PostgreSQL into Redis.
+Moves pending outbox records from PostgreSQL into the Redis ready queue.
 
 ```bash
 python -u -m app.relay
 ```
 
-**Terminal 3: Delivery worker**
+**Terminal 3: Delivery Worker**
 
-Claims deliveries, signs outgoing requests, performs HTTP delivery, and records attempts.
+Claims deliveries, signs requests, sends webhooks, and records delivery attempts.
 
 ```bash
 python -u -m app.worker --id worker-1
 ```
 
-**Terminal 4: Lease-expiry reaper**
+**Terminal 4: Reaper**
 
 Recovers deliveries abandoned by workers whose leases have expired.
 
@@ -104,104 +114,169 @@ Recovers deliveries abandoned by workers whose leases have expired.
 python -u -m app.reaper
 ```
 
-API: `http://localhost:8000`
+The API is available at:
 
-Swagger documentation: `http://localhost:8000/docs`
+- API: `http://localhost:8000`
+- Swagger documentation: `http://localhost:8000/docs`
 
-## Verify the Pipeline End-to-End
+## Verify the Pipeline
 
-### 1. Register a webhook endpoint
+### 1. Register a Webhook Endpoint
 
-Register an endpoint subscribed to `order.shipped`.
-
-Use your own webhook.site URL or another HTTP endpoint capable of receiving POST requests.
+Replace `<your-id>` with your unique Webhook.site identifier.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/endpoints \
   -H "Authorization: Bearer rf_live_testkey123" \
   -H "Content-Type: application/json" \
-  -d '{"url":"https://webhook.site/<your-id>","event_types":["order.shipped"]}'
+  -d '{
+    "url": "https://webhook.site/<your-id>",
+    "event_types": ["order.shipped"]
+  }'
 ```
 
-Replace `<your-id>` with your actual webhook.site identifier.
-
-### 2. Send an event
-
-Send an event matching the endpoint subscription.
+### 2. Send an Event
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/events \
   -H "Authorization: Bearer rf_live_testkey123" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: test-001" \
-  -d '{"type":"order.shipped","payload":{"order_id":"o1","carrier":"DHL"}}'
+  -d '{
+    "type": "order.shipped",
+    "payload": {
+      "order_id": "o1",
+      "carrier": "DHL"
+    }
+  }'
 ```
 
 The first request returns `202 Accepted` with `delivery_count: 1`.
 
-Repeating the request with the same idempotency key returns `200 OK` with `Idempotent-Replay: true`, without creating duplicate event or delivery records.
+Submitting the same request with the same idempotency key returns `200 OK` with:
 
-### 3. Inspect the webhook delivery
-
-Within approximately 2 seconds, the worker should deliver a signed POST request to the registered endpoint.
-
-The outgoing request includes the following headers:
-
-```text
-RelayForge-Event-Id: <event-uuid>
-RelayForge-Delivery-Id: <delivery-uuid>
-RelayForge-Attempt: 1
-RelayForge-Timestamp: <unix-timestamp>
-RelayForge-Signature: t=<timestamp>,v1=<hmac-sha256>
+```http
+Idempotent-Replay: true
 ```
 
-These headers provide delivery identification, attempt information, timestamp context, and an HMAC-SHA256 signature for webhook verification.
+No duplicate event or delivery records are created.
 
-### 4. Verify Reliability Behaviors
+### 3. Verify Webhook Delivery
 
-The core delivery engine has been verified against the following scenarios:
+Within approximately two seconds, the worker delivers a signed POST request to the registered endpoint.
 
-| Scenario | Expected Behavior |
-| --- | --- |
-| Successful HTTP response | `200` → `succeeded` |
-| Non-retryable 4xx response | `404/405` → `dead_letter` immediately |
-| Transient 5xx response | `503` → retry with exponential backoff and jitter |
-| Maximum retry attempts reached | `dead_letter` |
-| Worker crash during processing | Expired lease → reaper requeues → worker redelivers |
+The outgoing request includes:
 
-These scenarios demonstrate the delivery engine's handling of successful delivery, transient failures, permanent failures, and worker crash recovery.
+| Header | Purpose |
+|---|---|
+| `RelayForge-Event-Id` | Identifies the originating event |
+| `RelayForge-Delivery-Id` | Identifies the delivery |
+| `RelayForge-Attempt` | Current delivery attempt number |
+| `RelayForge-Timestamp` | Timestamp used for request signing |
+| `RelayForge-Signature` | HMAC-SHA256 signature |
+
+The signature follows this format:
+
+```text
+t=<timestamp>,v1=<hmac>
+```
+
+## Delivery Visibility & Replay
+
+### Inspect Delivery Status
+
+```bash
+curl http://localhost:8000/api/v1/deliveries/<delivery_id> \
+  -H "Authorization: Bearer rf_live_testkey123"
+```
+
+### Inspect Full Attempt History
+
+Returns the delivery's attempt history, including status codes, duration, error classification, and response snippets.
+
+```bash
+curl http://localhost:8000/api/v1/deliveries/<delivery_id>/attempts \
+  -H "Authorization: Bearer rf_live_testkey123"
+```
+
+### Replay a Dead-Lettered Delivery
+
+```bash
+curl -X POST http://localhost:8000/api/v1/dead-letters/<delivery_id>/replay \
+  -H "Authorization: Bearer rf_live_testkey123"
+```
+
+Replay preserves the delivery's attempt history and respects the existing database uniqueness constraints.
+
+## Observability
+
+RelayForge exposes Prometheus-format metrics through:
+
+```bash
+curl http://localhost:8000/metrics
+```
+
+The endpoint exposes live gauges for:
+
+- Deliveries grouped by status.
+- Attempts grouped by outcome.
+- Total events ingested.
+- Redis ready-queue depth.
+
+Metrics are computed from PostgreSQL and Redis at scrape time.
+
+## Reliability Behaviors Verified
+
+| Scenario | Expected Behavior | Verified Result |
+|---|---|---|
+| Successful delivery | HTTP 200 | `succeeded` |
+| Non-retryable 4xx | HTTP 404/405 | Immediate `dead_letter` |
+| Transient 5xx | HTTP 503 | Exponential backoff with jitter |
+| Maximum attempts reached | Repeated transient failures | `dead_letter` |
+| Worker crash | Lease expires | Reaper requeues delivery |
+| Manual replay | Dead-lettered delivery replayed | New delivery attempt |
+| Delivery inspection | Query delivery and attempts | API returns status and audit history |
+| Metrics collection | Prometheus scrape | Live metrics exposed at `/metrics` |
 
 ## Project Documentation
 
-Design documentation is developed alongside the implementation.
+Detailed engineering documentation is available under `docs/system-design/`, including:
 
-- System architecture (`docs/system-design/`)
+- System architecture
 - Delivery lifecycle and state transitions
 - Entity relationship model
 - API specification
-- Architectural decision records (ADRs)
-- Trade-offs and design defenses
+- Architectural Decision Records (ADRs)
+- Design trade-offs and engineering decisions
 
 ## Development Roadmap
+
+### Completed
 
 - [x] Functional and non-functional requirements
 - [x] Data entities and schema design
 - [x] API specification
 - [x] Architecture and workflow diagrams
 - [x] Database implementation (Alembic migrations, 7 core tables)
-- [x] API key authentication (hashed keys)
+- [x] API key authentication with hashed keys
 - [x] Event ingestion and idempotency (`POST /api/v1/events`)
 - [x] Endpoint and subscription management
-- [x] Transactional fan-out (event + deliveries + outbox in one transaction)
+- [x] Transactional fan-out (event, deliveries, and outbox in one transaction)
 - [x] Outbox relay (PostgreSQL → Redis ready queue)
-- [x] Background delivery workers (atomic claim, HMAC signing, attempt recording)
+- [x] Background delivery workers (atomic claims, HMAC signing, attempt recording)
 - [x] Retry classification, exponential backoff, and dead-lettering
 - [x] Lease-expiry reaper (worker crash recovery)
-- [ ] Delivery visibility and dead-letter replay API
-- [ ] Observability (Prometheus metrics, structured logs)
-- [ ] Load testing, chaos testing, and measured reliability numbers
+- [x] Delivery visibility and dead-letter replay API
+- [x] Observability (`/metrics` with live Prometheus gauges)
+
+### Upcoming
+
 - [ ] Dockerfile and full containerized deployment
+- [ ] Load testing with measured throughput and latency
+- [ ] Chaos testing with measured crash-recovery time
 
 ---
 
-**RelayForge is in active development.** Follow along as the system evolves from design into production-ready infrastructure.
+**RelayForge is in active development.**
+
+Follow along as the system evolves from a working delivery engine into production-ready infrastructure.
