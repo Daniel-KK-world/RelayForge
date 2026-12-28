@@ -150,6 +150,8 @@ The signature follows this format:
 t=<timestamp>,v1=<hmac>
 ```
 
+See [Verifying webhook signatures](docs/webhook-verification.md) for examples in Python, Node.js and Go.
+
 ## Delivery Visibility & Replay
 
 ### Inspect Delivery Status
