@@ -13,20 +13,19 @@ POLL_INTERVAL = 1.0
 
 def relay_once(db) -> int:
     rows = db.execute(
-        text(
-            """
+        text("""
             SELECT id, delivery_id, available_at
             FROM outbox
             WHERE published_at IS NULL
             ORDER BY id
             LIMIT 500
             FOR UPDATE SKIP LOCKED
-            """
-        )
+        """)
     ).fetchall()
 
     if not rows:
-        return 0  # no print when idle
+        db.commit()  # close the transaction — releases any FOR UPDATE locks
+        return 0
 
     payload = {str(r.delivery_id): r.available_at.timestamp() for r in rows}
 

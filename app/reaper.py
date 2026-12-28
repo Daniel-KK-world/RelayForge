@@ -8,17 +8,12 @@ from sqlalchemy import text
 from app.database import SessionLocal
 from app.services.redis_client import redis_client, READY_QUEUE
 
-POLL_INTERVAL = 10.0  # seconds
+POLL_INTERVAL = 10.0
 
 
 def reap_once(db) -> int:
-    """
-    Find in_progress deliveries with expired leases, set them back to pending,
-    and re-add them to Redis so a worker picks them up again.
-    """
     rows = db.execute(
-        text(
-            """
+        text("""
             UPDATE deliveries
             SET status = 'pending',
                 leased_by = NULL,
@@ -27,14 +22,13 @@ def reap_once(db) -> int:
               AND lease_expires_at IS NOT NULL
               AND lease_expires_at < now()
             RETURNING id, next_attempt_at
-            """
-        )
+        """)
     ).fetchall()
 
     if not rows:
+        db.commit()  # close the transaction — releases any row locks
         return 0
 
-    # Re-add to Redis ZSET with score = now (so they're immediately due)
     now_ts = time.time()
     payload = {str(r.id): now_ts for r in rows}
     redis_client.zadd(READY_QUEUE, payload)
