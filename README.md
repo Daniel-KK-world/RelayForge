@@ -36,14 +36,14 @@ The architecture illustrates how RelayForge handles event ingestion, asynchronou
 
 ## Technology Stack
 
-| Component | Technology |
-|---|---|
-| API | Python, FastAPI |
-| Database | PostgreSQL |
-| Queue | Redis |
-| Background Processing | Python Workers |
-| Monitoring | Prometheus (`/metrics`) |
-| Deployment | Docker, Docker Compose |
+| Component             | Technology              |
+| --------------------- | ----------------------- |
+| API                   | Python, FastAPI         |
+| Database              | PostgreSQL              |
+| Queue                 | Redis                   |
+| Background Processing | Python Workers          |
+| Monitoring            | Prometheus (`/metrics`) |
+| Deployment            | Docker, Docker Compose  |
 
 ## Quick Start (Docker Compose)
 
@@ -103,37 +103,34 @@ The first call returns `202 Accepted` with `delivery_count: 1`.
 
 A duplicate request using the same idempotency key returns `200 OK` with `Idempotent-Replay: true` and the same delivery count.
 
-Within approximately two seconds, the worker delivers a signed POST request to the registered endpoint with these headers:
+Within approximately two seconds, the worker delivers a signed POST request to the registered endpoint.
 
-- `RelayForge-Event-Id`
-- `RelayForge-Delivery-Id`
-- `RelayForge-Attempt`
-- `RelayForge-Timestamp`
-- `RelayForge-Signature` (`t=<timestamp>,v1=<hmac>`)
+The outgoing request includes:
 
-## Verify SSRF Protection
+| Header                   | Purpose                            |
+| ------------------------ | ---------------------------------- |
+| `RelayForge-Event-Id`    | Identifies the originating event   |
+| `RelayForge-Delivery-Id` | Identifies the delivery            |
+| `RelayForge-Attempt`     | Current delivery attempt number    |
+| `RelayForge-Timestamp`   | Timestamp used for request signing |
+| `RelayForge-Signature`   | HMAC-SHA256 signature              |
 
-With `ALLOW_LOCAL_URLS=false`, dangerous URLs are rejected at endpoint creation.
+The signature follows this format:
 
-    curl -X POST http://127.0.0.1:8000/api/v1/endpoints \
-      -H "Authorization: Bearer <API_KEY_FROM_SEED>" \
-      -H "Content-Type: application/json" \
-      -d '{"url":"http://169.254.169.254/latest/meta-data/","event_types":["test"]}'
+```text
+t=<timestamp>,v1=<hmac>
+```
 
-Expected response:
+See [Verifying webhook signatures](docs/webhook-verification.md) for examples in Python, Node.js and Go.
 
-    {"detail":"Endpoint URL rejected: blocked_ip: 169.254.169.254"}
+## Delivery Visibility & Replay
 
-The protection enforces HTTP/HTTPS schemes and rejects private, loopback, link-local, reserved, multicast, and unspecified IP addresses.
+### Inspect Delivery Status
 
-The check runs at endpoint creation and again in the worker before delivery, accounting for DNS changes between registration and execution.
-
-## Inspect and Replay Deliveries
-
-### Delivery Status
-
-    curl http://127.0.0.1:8000/api/v1/deliveries/<delivery_id> \
-      -H "Authorization: Bearer <API_KEY_FROM_SEED>"
+```bash
+curl http://127.0.0.1:8000/api/v1/deliveries/<delivery_id> \
+  -H "Authorization: Bearer rf_live_testkey123"
+```
 
 ### Full Attempt History
 
@@ -211,17 +208,17 @@ Lease-expiry reaper:
 
 ## Reliability Behaviors Verified
 
-| Scenario | Expected Behavior |
-|---|---|
-| Happy path | HTTP 200 → `succeeded` |
-| Non-retryable 4xx | HTTP 404/405 → immediate `dead_letter` |
-| Transient 5xx | HTTP 503 → exponential backoff with jitter → dead-letter after maximum attempts |
-| Crash recovery | Expired lease → reaper requeues delivery → worker redelivers |
-| Manual replay | Dead-letter → replay → re-attempted, with attempt history preserved and uniqueness constraints respected |
-| SSRF protection | Metadata, loopback, and private IPs rejected at endpoint creation and before delivery |
-| Visibility | Delivery status and full attempt audit log available through the API |
-| Metrics | Live Prometheus exposition through `/metrics` |
-| Horizontal scaling | Four workers compete for the same queue without double-claiming |
+| Scenario           | Expected Behavior                                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------- |
+| Happy path         | HTTP 200 → `succeeded`                                                                                   |
+| Non-retryable 4xx  | HTTP 404/405 → immediate `dead_letter`                                                                   |
+| Transient 5xx      | HTTP 503 → exponential backoff with jitter → dead-letter after maximum attempts                          |
+| Crash recovery     | Expired lease → reaper requeues delivery → worker redelivers                                             |
+| Manual replay      | Dead-letter → replay → re-attempted, with attempt history preserved and uniqueness constraints respected |
+| SSRF protection    | Metadata, loopback, and private IPs rejected at endpoint creation and before delivery                    |
+| Visibility         | Delivery status and full attempt audit log available through the API                                     |
+| Metrics            | Live Prometheus exposition through `/metrics`                                                            |
+| Horizontal scaling | Four workers compete for the same queue without double-claiming                                          |
 
 ## Measured Performance
 
@@ -231,10 +228,10 @@ Benchmarked on Windows + Docker Desktop (WSL2), using a local receiver returning
 
 Test configuration: 1,000 events, concurrency 50.
 
-| Workers | Ingest/sec | Delivery/sec | p50 | p95 | p99 |
-|---:|---:|---:|---:|---:|---:|
-| 1 | 25.6 | 13.0 | 30.1 s | 37.8 s | 38.4 s |
-| 4 | 20.2 | 17.8 | 7.6 s | 9.1 s | 9.2 s |
+| Workers | Ingest/sec | Delivery/sec |    p50 |    p95 |    p99 |
+| ------: | ---------: | -----------: | -----: | -----: | -----: |
+|       1 |       25.6 |         13.0 | 30.1 s | 37.8 s | 38.4 s |
+|       4 |       20.2 |         17.8 |  7.6 s |  9.1 s |  9.2 s |
 
 Ingest throughput is bounded by PostgreSQL `synchronous_commit=on` fsync latency on WSL2 (approximately 39 ms per commit).
 
