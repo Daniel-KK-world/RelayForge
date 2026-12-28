@@ -7,13 +7,13 @@ RelayForge is an asynchronous webhook delivery platform designed to handle event
 
 Built with **Python, FastAPI, PostgreSQL, and Redis**, the project explores the engineering challenges behind reliable event-driven systems, including transactional outboxes, worker orchestration, idempotency, delivery guarantees, and observability.
 
-> **Status: Self-Hostable**
+> **Status: Complete**
 >
-> The full stack is containerized and runs with one command: `docker compose up --build -d`.
+> The delivery pipeline is built, containerized, and measured end-to-end:
 >
-> The delivery pipeline is verified end-to-end — ingestion, transactional fan-out, outbox relay, workers, HMAC signing, retries, dead-lettering, lease recovery, replay, and live Prometheus metrics.
+> Ingestion → Transactional Fan-out → Outbox Relay → Worker → HMAC-Signed Delivery → Retries → Dead-Lettering → Lease Recovery → Replay → Live Metrics.
 >
-> Remaining: load testing and chaos testing with measured results.
+> Load-tested and chaos-tested, with measured results below.
 
 ## System Architecture
 
@@ -49,7 +49,7 @@ All capabilities below are implemented and verified.
 
 ## Quick Start (Docker Compose)
 
-The entire stack — PostgreSQL, Redis, API, outbox relay, delivery worker, and reaper — starts with one command.
+The entire stack — PostgreSQL, Redis, API, outbox relay, delivery workers, and reaper — starts with one command.
 
 ### 1. Start the Stack
 
@@ -196,7 +196,7 @@ Metrics are computed from PostgreSQL and Redis at scrape time.
 
 ## Local Development
 
-Docker Compose can also be used to run only PostgreSQL and Redis while the Python application processes run directly on the host.
+Docker Compose can also run only PostgreSQL and Redis while the Python application processes run directly on the host.
 
 ### 1. Start Infrastructure Services
 
@@ -273,6 +273,41 @@ python -u -m app.reaper
 | Metrics collection | Prometheus scrape | Live metrics exposed at `/metrics` |
 | Horizontal scaling | Four workers share one queue | Atomic claims prevent double-claiming |
 
+## Measured Performance
+
+Benchmarked on **Windows + Docker Desktop (WSL2)** using a local webhook receiver returning HTTP 200.
+
+### Throughput and Latency
+
+**Test configuration:** 1,000 events, concurrency of 50.
+
+| Workers | Ingest/sec | Delivery/sec | p50 | p95 | p99 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 25.6 | 13.0 | 30.1 s | 37.8 s | 38.4 s |
+| 4 | 20.2 | 17.8 | 7.6 s | 9.1 s | 9.2 s |
+
+In this benchmark, increasing the worker count improved delivery throughput while substantially reducing delivery latency.
+
+Ingestion throughput remained bounded by PostgreSQL's `synchronous_commit=on` fsync latency on WSL2, measured at approximately 39 ms per commit.
+
+Adding workers does not increase ingestion throughput because ingestion is constrained by database commit latency. Instead, additional workers drain the delivery queue faster.
+
+### Crash Recovery (Chaos Test)
+
+**Test configuration:**
+
+- 100 events ingested.
+- All workers terminated with `SIGKILL` mid-flight.
+- Worker lease TTL: 60 seconds.
+- Reaper polling interval: 10 seconds.
+
+**Result:**
+
+- Recovery time: **69.5 seconds**
+- Deliveries successfully recovered: **100/100**
+
+The recovery time is consistent with the configured lease expiration and reaper polling interval.
+
 ## Project Documentation
 
 Detailed engineering documentation is available under `docs/system-design/`, including:
@@ -304,14 +339,9 @@ Detailed engineering documentation is available under `docs/system-design/`, inc
 - [x] Delivery visibility and dead-letter replay API
 - [x] Observability (`/metrics` with live Prometheus gauges)
 - [x] Dockerfile and full containerized deployment
-
-### Upcoming
-
-- [ ] Load testing with measured throughput and latency
-- [ ] Chaos testing with measured crash-recovery time
+- [x] Load testing and measured throughput/latency
+- [x] Chaos testing and measured crash-recovery time
 
 ---
 
-**RelayForge is in active development.**
-
-Follow along as the system evolves from a working delivery engine into production-ready infrastructure.
+**RelayForge is complete. Every design claim is implemented and measured.**
