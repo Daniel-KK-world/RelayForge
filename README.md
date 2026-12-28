@@ -7,13 +7,13 @@ RelayForge is an asynchronous webhook delivery platform designed to handle event
 
 Built with **Python, FastAPI, PostgreSQL, and Redis**, the project explores the engineering challenges behind reliable event-driven systems, including transactional outboxes, worker orchestration, idempotency, delivery guarantees, and observability.
 
-> **Status: Core Engine Complete + Observable**
+> **Status: Self-Hostable**
 >
-> The delivery pipeline is built and verified end-to-end:
+> The full stack is containerized and runs with one command: `docker compose up --build -d`.
 >
-> Ingestion → Transactional Fan-out → Outbox Relay → Worker → HMAC-Signed Delivery → Retries → Dead-Lettering → Lease Recovery → Replay → Live Metrics.
+> The delivery pipeline is verified end-to-end — ingestion, transactional fan-out, outbox relay, workers, HMAC signing, retries, dead-lettering, lease recovery, replay, and live Prometheus metrics.
 >
-> Containerization and load/chaos testing are next.
+> Remaining: load testing and chaos testing with measured results.
 
 ## System Architecture
 
@@ -23,12 +23,12 @@ The architecture illustrates how RelayForge handles event ingestion, asynchronou
 
 ## Core Engineering Concepts
 
-All core capabilities below are implemented and verified.
+All capabilities below are implemented and verified.
 
 - **Asynchronous Processing:** Event ingestion returns immediately; delivery happens in background workers.
 - **Transactional Outbox:** Events, deliveries, and outbox rows are committed in one database transaction, avoiding the dual-write problem.
 - **At-Least-Once Delivery:** Honest delivery semantics; consumers deduplicate using stable event IDs.
-- **Worker Leasing:** Atomic conditional claims prevent concurrent workers from processing the same active delivery; expired leases are requeued by the reaper.
+- **Worker Leasing:** Atomic conditional claims prevent concurrent processing of the same active delivery; expired leases are requeued by the reaper.
 - **Retry & Dead-Letter Handling:** Exponential backoff with jitter for transient errors, immediate dead-lettering for non-retryable 4xx responses, and enforced maximum attempts.
 - **Webhook Security:** Outbound requests are signed with HMAC-SHA256 over the timestamp and request body.
 - **Idempotency:** Producer-supplied idempotency keys prevent duplicate event creation at the database level.
@@ -44,80 +44,49 @@ All core capabilities below are implemented and verified.
 | Database | PostgreSQL |
 | Queue | Redis |
 | Background Processing | Python Workers |
-| Monitoring | Prometheus |
+| Monitoring | Prometheus (`/metrics`) |
+| Deployment | Docker, Docker Compose |
 
-## Getting Started
+## Quick Start (Docker Compose)
 
-### Prerequisites
+The entire stack — PostgreSQL, Redis, API, outbox relay, delivery worker, and reaper — starts with one command.
 
-- Docker and Docker Compose
-- Python 3.11+
-
-### Setup
+### 1. Start the Stack
 
 ```bash
-# 1. Start PostgreSQL and Redis
-docker compose up -d
-
-# 2. Create a virtual environment and install dependencies
-python -m venv myenv
-
-# Linux/macOS
-source myenv/bin/activate
-
-# Windows
-myenv\Scripts\activate
-
-pip install -r requirements.txt
-
-# 3. Copy the environment template
-cp .env.example .env
-
-# 4. Run database migrations
-alembic upgrade head
-
-# 5. Seed a test producer application
-python -m scripts.seed
+docker compose up --build -d
 ```
 
-### Run the Stack
-
-Open four separate terminals and activate the virtual environment in each.
-
-**Terminal 1: API**
+### 2. Check Service Status
 
 ```bash
-uvicorn app.main:app --reload
+docker compose ps
 ```
 
-**Terminal 2: Outbox Relay**
-
-Moves pending outbox records from PostgreSQL into the Redis ready queue.
+### 3. Seed a Test Producer Application
 
 ```bash
-python -u -m app.relay
-```
-
-**Terminal 3: Delivery Worker**
-
-Claims deliveries, signs requests, sends webhooks, and records delivery attempts.
-
-```bash
-python -u -m app.worker --id worker-1
-```
-
-**Terminal 4: Reaper**
-
-Recovers deliveries abandoned by workers whose leases have expired.
-
-```bash
-python -u -m app.reaper
+docker compose exec api python -m scripts.seed
 ```
 
 The API is available at:
 
-- API: `http://localhost:8000`
-- Swagger documentation: `http://localhost:8000/docs`
+- **API:** `http://127.0.0.1:8000`
+- **Swagger Documentation:** `http://127.0.0.1:8000/docs`
+
+**Windows note:** Use `127.0.0.1` rather than `localhost` if Docker Desktop encounters IPv6 localhost resolution or port-forwarding issues.
+
+## Horizontal Worker Scaling
+
+RelayForge supports running multiple delivery workers against the same Redis queue.
+
+Scale to four workers:
+
+```bash
+docker compose up -d --scale worker=4
+```
+
+The workers compete for pending deliveries. Atomic conditional database updates ensure that concurrent workers cannot claim the same active delivery.
 
 ## Verify the Pipeline
 
@@ -126,7 +95,7 @@ The API is available at:
 Replace `<your-id>` with your unique Webhook.site identifier.
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/endpoints \
+curl -X POST http://127.0.0.1:8000/api/v1/endpoints \
   -H "Authorization: Bearer rf_live_testkey123" \
   -H "Content-Type: application/json" \
   -d '{
@@ -138,7 +107,7 @@ curl -X POST http://localhost:8000/api/v1/endpoints \
 ### 2. Send an Event
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/events \
+curl -X POST http://127.0.0.1:8000/api/v1/events \
   -H "Authorization: Bearer rf_live_testkey123" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: test-001" \
@@ -159,7 +128,7 @@ Submitting the same request with the same idempotency key returns `200 OK` with:
 Idempotent-Replay: true
 ```
 
-No duplicate event or delivery records are created.
+The duplicate request returns the same delivery count without creating duplicate event or delivery records.
 
 ### 3. Verify Webhook Delivery
 
@@ -186,7 +155,7 @@ t=<timestamp>,v1=<hmac>
 ### Inspect Delivery Status
 
 ```bash
-curl http://localhost:8000/api/v1/deliveries/<delivery_id> \
+curl http://127.0.0.1:8000/api/v1/deliveries/<delivery_id> \
   -H "Authorization: Bearer rf_live_testkey123"
 ```
 
@@ -195,14 +164,14 @@ curl http://localhost:8000/api/v1/deliveries/<delivery_id> \
 Returns the delivery's attempt history, including status codes, duration, error classification, and response snippets.
 
 ```bash
-curl http://localhost:8000/api/v1/deliveries/<delivery_id>/attempts \
+curl http://127.0.0.1:8000/api/v1/deliveries/<delivery_id>/attempts \
   -H "Authorization: Bearer rf_live_testkey123"
 ```
 
 ### Replay a Dead-Lettered Delivery
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/dead-letters/<delivery_id>/replay \
+curl -X POST http://127.0.0.1:8000/api/v1/dead-letters/<delivery_id>/replay \
   -H "Authorization: Bearer rf_live_testkey123"
 ```
 
@@ -213,7 +182,7 @@ Replay preserves the delivery's attempt history and respects the existing databa
 RelayForge exposes Prometheus-format metrics through:
 
 ```bash
-curl http://localhost:8000/metrics
+curl http://127.0.0.1:8000/metrics
 ```
 
 The endpoint exposes live gauges for:
@@ -224,6 +193,71 @@ The endpoint exposes live gauges for:
 - Redis ready-queue depth.
 
 Metrics are computed from PostgreSQL and Redis at scrape time.
+
+## Local Development
+
+Docker Compose can also be used to run only PostgreSQL and Redis while the Python application processes run directly on the host.
+
+### 1. Start Infrastructure Services
+
+```bash
+docker compose up -d postgres redis
+```
+
+### 2. Create a Virtual Environment and Install Dependencies
+
+```bash
+python -m venv myenv
+
+# Linux/macOS
+source myenv/bin/activate
+
+# Windows
+myenv\Scripts\activate
+
+pip install -r requirements.txt
+```
+
+### 3. Configure Environment Variables
+
+```bash
+cp .env.example .env
+```
+
+### 4. Run Database Migrations and Seed Data
+
+```bash
+alembic upgrade head
+python -m scripts.seed
+```
+
+### 5. Start the Application Processes
+
+Open four separate terminals, activate the virtual environment in each, and run:
+
+**API**
+
+```bash
+uvicorn app.main:app --reload
+```
+
+**Outbox Relay**
+
+```bash
+python -u -m app.relay
+```
+
+**Delivery Worker**
+
+```bash
+python -u -m app.worker --id worker-1
+```
+
+**Reaper**
+
+```bash
+python -u -m app.reaper
+```
 
 ## Reliability Behaviors Verified
 
@@ -237,6 +271,7 @@ Metrics are computed from PostgreSQL and Redis at scrape time.
 | Manual replay | Dead-lettered delivery replayed | New delivery attempt |
 | Delivery inspection | Query delivery and attempts | API returns status and audit history |
 | Metrics collection | Prometheus scrape | Live metrics exposed at `/metrics` |
+| Horizontal scaling | Four workers share one queue | Atomic claims prevent double-claiming |
 
 ## Project Documentation
 
@@ -268,10 +303,10 @@ Detailed engineering documentation is available under `docs/system-design/`, inc
 - [x] Lease-expiry reaper (worker crash recovery)
 - [x] Delivery visibility and dead-letter replay API
 - [x] Observability (`/metrics` with live Prometheus gauges)
+- [x] Dockerfile and full containerized deployment
 
 ### Upcoming
 
-- [ ] Dockerfile and full containerized deployment
 - [ ] Load testing with measured throughput and latency
 - [ ] Chaos testing with measured crash-recovery time
 
