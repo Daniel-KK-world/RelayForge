@@ -25,8 +25,8 @@ import re
 import time
 
 
-def verify(secret: str, header: str, raw_body: bytes, tolerance: int = 300) -> bool:
-    match = re.fullmatch(r"t=([0-9]{1,12}),v1=([0-9a-f]{64})", header)
+def verify(secret: str, header: str | None, raw_body: bytes, tolerance: int = 300) -> bool:
+    match = re.fullmatch(r"t=([0-9]{1,12}),v1=([0-9a-f]{64})", header or "")
     if not match:
         return False
     timestamp, received = match.groups()
@@ -58,7 +58,10 @@ function verify(secret, header, rawBody, tolerance = 300) {
 }
 ```
 
-`rawBody` is a `Buffer`. With Express, use `express.raw({ type: "application/json" })` on the webhook route.
+`rawBody` is a `Buffer`. With Express, use `express.raw({ type: "application/json", limit: "1mb" })` on the webhook route:
+
+- Register the route before any global `express.json()`. Otherwise that middleware reads the body first and `rawBody` is not a `Buffer`.
+- Set `limit` to fit your largest event. The Express default is 100 KB, and larger requests are rejected before you can verify them.
 
 ## Go
 
@@ -104,7 +107,9 @@ Call it with `5*time.Minute` as the tolerance.
 
 ## Replay window
 
-The time check limits how long a captured request can be sent again. Inside that window the same request still passes, so also store `RelayForge-Event-Id` and ignore events you have already processed. RelayForge retries failed deliveries, and each attempt is signed with a new timestamp, so a retry is not rejected as old.
+The time check limits how long a captured request can be sent again. Inside that window the same request still passes, so also store the `id` field of the verified body and ignore events you have already processed. Don't use the `RelayForge-Event-Id` header for this: headers are not signed, so an attacker can change it. RelayForge retries failed deliveries, and each attempt is signed with a new timestamp, so a retry is not rejected as old.
+
+Two attempts can arrive at the same time, and your handler can crash halfway. Save the `id` under a unique key in the same database transaction as the change it causes. For effects outside the database, such as a payment, pass the `id` as an idempotency key.
 
 ## Test values
 
