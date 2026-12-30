@@ -1,4 +1,3 @@
-
 # RelayForge
 
 **Reliable webhook delivery infrastructure, built from the ground up.**
@@ -11,9 +10,9 @@ Built with **Python, FastAPI, PostgreSQL, and Redis**, the project explores the 
 >
 > The delivery pipeline is built, containerized, and measured end-to-end:
 >
-> Ingestion → Transactional Fan-out → Outbox Relay → Worker → HMAC-Signed Delivery → Retries → Dead-Lettering → Lease Recovery → Replay → Live Metrics.
+> ingestion → transactional fan-out → outbox relay → worker → HMAC-signed delivery → retries → dead-lettering → lease recovery → replay → live metrics.
 >
-> Load-tested and chaos-tested, with measured results below.
+> Security-hardened against SSRF. Load-tested and chaos-tested with numbers below.
 
 ## System Architecture
 
@@ -21,20 +20,19 @@ The architecture illustrates how RelayForge handles event ingestion, asynchronou
 
 ![RelayForge Architecture](docs/diagrams/architecture/RelayForge_docs_relay_forge_architecture.svg)
 
-## Core Engineering Concepts
-
-All capabilities below are implemented and verified.
+## Core Engineering Concepts (All Implemented & Verified)
 
 - **Asynchronous Processing:** Event ingestion returns immediately; delivery happens in background workers.
-- **Transactional Outbox:** Events, deliveries, and outbox rows are committed in one database transaction, avoiding the dual-write problem.
+- **Transactional Outbox:** Events, deliveries, and outbox rows are committed in one DB transaction, eliminating the database/queue dual-write problem.
 - **At-Least-Once Delivery:** Honest delivery semantics; consumers deduplicate using stable event IDs.
-- **Worker Leasing:** Atomic conditional claims prevent concurrent processing of the same active delivery; expired leases are requeued by the reaper.
-- **Retry & Dead-Letter Handling:** Exponential backoff with jitter for transient errors, immediate dead-lettering for non-retryable 4xx responses, and enforced maximum attempts.
-- **Webhook Security:** Outbound requests are signed with HMAC-SHA256 over the timestamp and request body.
+- **Worker Leasing:** Atomic conditional claims prevent double-processing; expired leases are requeued by the reaper.
+- **Retry & Dead-Letter Handling:** Exponential backoff with jitter for transient errors; immediate dead-lettering for non-retryable 4xx responses; maximum attempts enforced.
+- **Webhook Security:** Outbound requests signed with HMAC-SHA256 over the timestamp and request body.
 - **Idempotency:** Producer-supplied idempotency keys prevent duplicate event creation at the database level.
-- **Crash Recovery:** The reaper recovers and requeues deliveries abandoned by dead workers.
-- **Delivery Visibility & Replay:** Inspect delivery state and full attempt history, and manually replay dead-lettered deliveries.
-- **Observability:** Prometheus `/metrics` endpoint exposes live delivery and queue state.
+- **Crash Recovery:** The reaper requeues deliveries abandoned by dead workers.
+- **Delivery Visibility & Replay:** Inspect delivery state, full attempt history, and manually replay dead-lettered deliveries.
+- **SSRF Protection:** URL scheme allow-list (`http`/`https`) plus private, loopback, link-local, reserved, and multicast IP rejection at both endpoint creation and delivery time. Development environments can opt out using `ALLOW_LOCAL_URLS`.
+- **Observability:** Prometheus `/metrics` endpoint exposing live delivery and queue state.
 
 ## Technology Stack
 
@@ -49,291 +47,276 @@ All capabilities below are implemented and verified.
 
 ## Quick Start (Docker Compose)
 
-The entire stack — PostgreSQL, Redis, API, outbox relay, delivery workers, and reaper — starts with one command.
+The whole stack — PostgreSQL, Redis, API, relay, worker, and reaper — comes up with one command.
 
 ### 1. Start the Stack
 
-```bash
-docker compose up --build -d
-```
+    docker compose up --build -d
 
-### 2. Check Service Status
+### 2. Check All Six Services
 
-```bash
-docker compose ps
-```
+    docker compose ps
 
 ### 3. Seed a Test Producer Application
 
-```bash
-docker compose exec api python -m scripts.seed
-```
+This creates an application and prints a randomly generated API key once.
+
+    docker compose exec api python -m scripts.seed
+
+Copy the printed key. You will need it for the requests below.
 
 The API is available at:
 
-- **API:** `http://127.0.0.1:8000`
-- **Swagger Documentation:** `http://127.0.0.1:8000/docs`
+- API: `http://127.0.0.1:8000`
+- Swagger documentation: `http://127.0.0.1:8000/docs`
 
-**Windows note:** Use `127.0.0.1` rather than `localhost` if Docker Desktop encounters IPv6 localhost resolution or port-forwarding issues.
+### Notes for Local Development
 
-## Horizontal Worker Scaling
+- On Windows, use `127.0.0.1` rather than `localhost`. `localhost` may resolve to IPv6 first, which Docker Desktop's port forwarding may not handle.
+- The Compose file binds all published ports to `127.0.0.1` by default, so the stack is not reachable from the LAN.
+- `.env` sets `ALLOW_LOCAL_URLS=true` so local endpoints, such as `host.docker.internal`, work. Set it to `false` in production to enforce private-IP blocking.
 
-RelayForge supports running multiple delivery workers against the same Redis queue.
+### 4. Scale Workers
 
-Scale to four workers:
+    docker compose up -d --scale worker=4
 
-```bash
-docker compose up -d --scale worker=4
-```
+Four workers compete for deliveries from the same Redis queue. Claims are atomic conditional updates in PostgreSQL, so no two workers can claim the same delivery simultaneously.
 
-The workers compete for pending deliveries. Atomic conditional database updates ensure that concurrent workers cannot claim the same active delivery.
+## Verify the Pipeline Works
 
-## Verify the Pipeline
+### 1. Register an Endpoint Subscribed to `order.shipped`
 
-### 1. Register a Webhook Endpoint
-
-Replace `<your-id>` with your unique Webhook.site identifier.
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/endpoints \
-  -H "Authorization: Bearer rf_live_testkey123" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "url": "https://webhook.site/<your-id>",
-    "event_types": ["order.shipped"]
-  }'
-```
+    curl -X POST http://127.0.0.1:8000/api/v1/endpoints \
+      -H "Authorization: Bearer <API_KEY_FROM_SEED>" \
+      -H "Content-Type: application/json" \
+      -d '{"url":"https://webhook.site/<your-id>","event_types":["order.shipped"]}'
 
 ### 2. Send an Event
 
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/events \
-  -H "Authorization: Bearer rf_live_testkey123" \
-  -H "Content-Type: application/json" \
-  -H "Idempotency-Key: test-001" \
-  -d '{
-    "type": "order.shipped",
-    "payload": {
-      "order_id": "o1",
-      "carrier": "DHL"
-    }
-  }'
-```
+    curl -X POST http://127.0.0.1:8000/api/v1/events \
+      -H "Authorization: Bearer <API_KEY_FROM_SEED>" \
+      -H "Content-Type: application/json" \
+      -H "Idempotency-Key: test-001" \
+      -d '{"type":"order.shipped","payload":{"order_id":"o1","carrier":"DHL"}}'
 
-The first request returns `202 Accepted` with `delivery_count: 1`.
+The first call returns `202 Accepted` with `delivery_count: 1`.
 
-Submitting the same request with the same idempotency key returns `200 OK` with:
+A duplicate request using the same idempotency key returns `200 OK` with `Idempotent-Replay: true` and the same delivery count.
 
-```http
-Idempotent-Replay: true
-```
+Within approximately two seconds, the worker delivers a signed POST request to the registered endpoint with these headers:
 
-The duplicate request returns the same delivery count without creating duplicate event or delivery records.
+- `RelayForge-Event-Id`
+- `RelayForge-Delivery-Id`
+- `RelayForge-Attempt`
+- `RelayForge-Timestamp`
+- `RelayForge-Signature` (`t=<timestamp>,v1=<hmac>`)
 
-### 3. Verify Webhook Delivery
+## Verify SSRF Protection
 
-Within approximately two seconds, the worker delivers a signed POST request to the registered endpoint.
+With `ALLOW_LOCAL_URLS=false`, dangerous URLs are rejected at endpoint creation.
 
-The outgoing request includes:
+    curl -X POST http://127.0.0.1:8000/api/v1/endpoints \
+      -H "Authorization: Bearer <API_KEY_FROM_SEED>" \
+      -H "Content-Type: application/json" \
+      -d '{"url":"http://169.254.169.254/latest/meta-data/","event_types":["test"]}'
 
-| Header | Purpose |
-|---|---|
-| `RelayForge-Event-Id` | Identifies the originating event |
-| `RelayForge-Delivery-Id` | Identifies the delivery |
-| `RelayForge-Attempt` | Current delivery attempt number |
-| `RelayForge-Timestamp` | Timestamp used for request signing |
-| `RelayForge-Signature` | HMAC-SHA256 signature |
+Expected response:
 
-The signature follows this format:
+    {"detail":"Endpoint URL rejected: blocked_ip: 169.254.169.254"}
 
-```text
-t=<timestamp>,v1=<hmac>
-```
+The protection enforces HTTP/HTTPS schemes and rejects private, loopback, link-local, reserved, multicast, and unspecified IP addresses.
 
-## Delivery Visibility & Replay
+The check runs at endpoint creation and again in the worker before delivery, accounting for DNS changes between registration and execution.
 
-### Inspect Delivery Status
+## Inspect and Replay Deliveries
 
-```bash
-curl http://127.0.0.1:8000/api/v1/deliveries/<delivery_id> \
-  -H "Authorization: Bearer rf_live_testkey123"
-```
+### Delivery Status
 
-### Inspect Full Attempt History
+    curl http://127.0.0.1:8000/api/v1/deliveries/<delivery_id> \
+      -H "Authorization: Bearer <API_KEY_FROM_SEED>"
 
-Returns the delivery's attempt history, including status codes, duration, error classification, and response snippets.
+### Full Attempt History
 
-```bash
-curl http://127.0.0.1:8000/api/v1/deliveries/<delivery_id>/attempts \
-  -H "Authorization: Bearer rf_live_testkey123"
-```
+Returns status code, duration, error class, and response snippet.
+
+    curl http://127.0.0.1:8000/api/v1/deliveries/<delivery_id>/attempts \
+      -H "Authorization: Bearer <API_KEY_FROM_SEED>"
 
 ### Replay a Dead-Lettered Delivery
 
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/dead-letters/<delivery_id>/replay \
-  -H "Authorization: Bearer rf_live_testkey123"
-```
+    curl -X POST http://127.0.0.1:8000/api/v1/dead-letters/<delivery_id>/replay \
+      -H "Authorization: Bearer <API_KEY_FROM_SEED>"
 
-Replay preserves the delivery's attempt history and respects the existing database uniqueness constraints.
+## Metrics
 
-## Observability
+    curl http://127.0.0.1:8000/metrics
 
-RelayForge exposes Prometheus-format metrics through:
+Exposes Prometheus-format gauges:
 
-```bash
-curl http://127.0.0.1:8000/metrics
-```
+- Deliveries by status
+- Attempts by outcome
+- Total events ingested
+- Redis ready-queue depth
 
-The endpoint exposes live gauges for:
+Metrics are computed live from PostgreSQL and Redis on each scrape.
 
-- Deliveries grouped by status.
-- Attempts grouped by outcome.
-- Total events ingested.
-- Redis ready-queue depth.
+## Local Development (Without Docker for App Processes)
 
-Metrics are computed from PostgreSQL and Redis at scrape time.
+PostgreSQL and Redis still run in Docker; the Python application processes run on the host.
 
-## Local Development
+### 1. Start PostgreSQL and Redis
 
-Docker Compose can also run only PostgreSQL and Redis while the Python application processes run directly on the host.
-
-### 1. Start Infrastructure Services
-
-```bash
-docker compose up -d postgres redis
-```
+    docker compose up -d postgres redis
 
 ### 2. Create a Virtual Environment and Install Dependencies
 
-```bash
-python -m venv myenv
+    python -m venv myenv
 
-# Linux/macOS
-source myenv/bin/activate
+    # Linux/macOS
+    source myenv/bin/activate
 
-# Windows
-myenv\Scripts\activate
+    # Windows PowerShell
+    myenv\Scripts\Activate.ps1
 
-pip install -r requirements.txt
-```
+    pip install -r requirements.txt
 
-### 3. Configure Environment Variables
+### 3. Configure the Environment
 
-```bash
-cp .env.example .env
-```
+    cp .env.example .env
 
-### 4. Run Database Migrations and Seed Data
+### 4. Run Migrations and Seed the Database
 
-```bash
-alembic upgrade head
-python -m scripts.seed
-```
+    alembic upgrade head
+    python -m scripts.seed
 
 ### 5. Start the Application Processes
 
-Open four separate terminals, activate the virtual environment in each, and run:
+Run each process in a separate terminal.
 
-**API**
+API:
 
-```bash
-uvicorn app.main:app --reload
-```
+    uvicorn app.main:app --reload
 
-**Outbox Relay**
+Outbox relay:
 
-```bash
-python -u -m app.relay
-```
+    python -u -m app.relay
 
-**Delivery Worker**
+Background worker:
 
-```bash
-python -u -m app.worker --id worker-1
-```
+    python -u -m app.worker --id worker-1
 
-**Reaper**
+Lease-expiry reaper:
 
-```bash
-python -u -m app.reaper
-```
+    python -u -m app.reaper
 
 ## Reliability Behaviors Verified
 
-| Scenario | Expected Behavior | Verified Result |
-|---|---|---|
-| Successful delivery | HTTP 200 | `succeeded` |
-| Non-retryable 4xx | HTTP 404/405 | Immediate `dead_letter` |
-| Transient 5xx | HTTP 503 | Exponential backoff with jitter |
-| Maximum attempts reached | Repeated transient failures | `dead_letter` |
-| Worker crash | Lease expires | Reaper requeues delivery |
-| Manual replay | Dead-lettered delivery replayed | New delivery attempt |
-| Delivery inspection | Query delivery and attempts | API returns status and audit history |
-| Metrics collection | Prometheus scrape | Live metrics exposed at `/metrics` |
-| Horizontal scaling | Four workers share one queue | Atomic claims prevent double-claiming |
+| Scenario | Expected Behavior |
+|---|---|
+| Happy path | HTTP 200 → `succeeded` |
+| Non-retryable 4xx | HTTP 404/405 → immediate `dead_letter` |
+| Transient 5xx | HTTP 503 → exponential backoff with jitter → dead-letter after maximum attempts |
+| Crash recovery | Expired lease → reaper requeues delivery → worker redelivers |
+| Manual replay | Dead-letter → replay → re-attempted, with attempt history preserved and uniqueness constraints respected |
+| SSRF protection | Metadata, loopback, and private IPs rejected at endpoint creation and before delivery |
+| Visibility | Delivery status and full attempt audit log available through the API |
+| Metrics | Live Prometheus exposition through `/metrics` |
+| Horizontal scaling | Four workers compete for the same queue without double-claiming |
 
 ## Measured Performance
 
-Benchmarked on **Windows + Docker Desktop (WSL2)** using a local webhook receiver returning HTTP 200.
+Benchmarked on Windows + Docker Desktop (WSL2), using a local receiver returning HTTP 200.
 
 ### Throughput and Latency
 
-**Test configuration:** 1,000 events, concurrency of 50.
+Test configuration: 1,000 events, concurrency 50.
 
 | Workers | Ingest/sec | Delivery/sec | p50 | p95 | p99 |
 |---:|---:|---:|---:|---:|---:|
 | 1 | 25.6 | 13.0 | 30.1 s | 37.8 s | 38.4 s |
 | 4 | 20.2 | 17.8 | 7.6 s | 9.1 s | 9.2 s |
 
-In this benchmark, increasing the worker count improved delivery throughput while substantially reducing delivery latency.
+Ingest throughput is bounded by PostgreSQL `synchronous_commit=on` fsync latency on WSL2 (approximately 39 ms per commit).
 
-Ingestion throughput remained bounded by PostgreSQL's `synchronous_commit=on` fsync latency on WSL2, measured at approximately 39 ms per commit.
+Adding workers does not increase ingestion throughput. Instead, additional workers drain the delivery queue faster, substantially reducing delivery latency.
 
-Adding workers does not increase ingestion throughput because ingestion is constrained by database commit latency. Instead, additional workers drain the delivery queue faster.
+With four workers:
+
+- Delivery throughput increased from 13.0 to 17.8 deliveries/sec.
+- p95 delivery latency decreased from 37.8 seconds to 9.1 seconds.
 
 ### Crash Recovery (Chaos Test)
 
-**Test configuration:**
+Test configuration:
 
 - 100 events ingested.
-- All workers terminated with `SIGKILL` mid-flight.
-- Worker lease TTL: 60 seconds.
-- Reaper polling interval: 10 seconds.
+- All workers terminated with `SIGKILL` while processing deliveries.
+- Recovery time: 69.5 seconds.
+- Recovery mechanism: 60-second lease TTL + 10-second reaper polling interval.
 
-**Result:**
+**Result:** All 100 deliveries eventually succeeded after worker termination and recovery.
 
-- Recovery time: **69.5 seconds**
-- Deliveries successfully recovered: **100/100**
+## Security Notes
 
-The recovery time is consistent with the configured lease expiration and reaper polling interval.
+### SSRF Protection
+
+`is_safe_url()` enforces HTTP/HTTPS schemes and rejects private, loopback, link-local, reserved, multicast, and unspecified IP addresses.
+
+The check is enforced at:
+
+1. Endpoint creation, returning a fast `400` response for blocked destinations.
+2. Delivery time, accounting for potential DNS changes between registration and execution.
+
+Set `ALLOW_LOCAL_URLS=true` only for local development.
+
+**Known limitation:** The SSRF check resolves the hostname, then the worker resolves it again to connect. A DNS-rebinding time-of-check-to-time-of-use (TOCTOU) window remains.
+
+Production hardening would pin the resolved IP for the connection while preserving the original HTTP `Host` header and TLS hostname verification.
+
+### Webhook Signing
+
+Requests are signed using HMAC-SHA256 over:
+
+    {timestamp}.{raw_body}
+
+Receivers should validate the signature and reject requests where:
+
+    abs(current_time - timestamp) > 300 seconds
+
+### API Key Storage
+
+API keys are stored as SHA-256 hashes. Plaintext keys are returned only once during seed generation.
+
+### Network Exposure
+
+Docker Compose binds PostgreSQL, Redis, and the API to `127.0.0.1` by default.
 
 ## Project Documentation
 
-Detailed engineering documentation is available under `docs/system-design/`, including:
+Detailed engineering documentation is available under `docs/system-design/`:
 
 - System architecture
 - Delivery lifecycle and state transitions
 - Entity relationship model
 - API specification
-- Architectural Decision Records (ADRs)
-- Design trade-offs and engineering decisions
+- Architectural decision records (ADRs)
+- Trade-offs and design defenses
 
 ## Development Roadmap
 
-### Completed
+All planned core milestones have been implemented and verified.
 
 - [x] Functional and non-functional requirements
 - [x] Data entities and schema design
 - [x] API specification
 - [x] Architecture and workflow diagrams
 - [x] Database implementation (Alembic migrations, 7 core tables)
-- [x] API key authentication with hashed keys
+- [x] API key authentication (hashed keys)
 - [x] Event ingestion and idempotency (`POST /api/v1/events`)
 - [x] Endpoint and subscription management
-- [x] Transactional fan-out (event, deliveries, and outbox in one transaction)
+- [x] Transactional fan-out (event + deliveries + outbox in one transaction)
 - [x] Outbox relay (PostgreSQL → Redis ready queue)
-- [x] Background delivery workers (atomic claims, HMAC signing, attempt recording)
+- [x] Background delivery workers (atomic claim, HMAC signing, attempt recording)
 - [x] Retry classification, exponential backoff, and dead-lettering
 - [x] Lease-expiry reaper (worker crash recovery)
 - [x] Delivery visibility and dead-letter replay API
@@ -341,7 +324,8 @@ Detailed engineering documentation is available under `docs/system-design/`, inc
 - [x] Dockerfile and full containerized deployment
 - [x] Load testing and measured throughput/latency
 - [x] Chaos testing and measured crash-recovery time
+- [x] SSRF protection and local-development security defaults
 
 ---
 
-**RelayForge is complete. Every design claim is implemented and measured.**
+**RelayForge is complete. Its core design claims are implemented, tested, measured, and documented.**
