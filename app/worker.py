@@ -16,6 +16,7 @@ from sqlalchemy import text
 from app.database import SessionLocal
 from app.models import Delivery, DeliveryAttempt, Endpoint, Event, Outbox
 from app.services.redis_client import redis_client, READY_QUEUE
+from app.services.url_safety import is_safe_url
 
 LEASE_TTL_SECONDS = 60
 POLL_INTERVAL = 0.5
@@ -86,6 +87,34 @@ def process_one(db, worker_id: str, delivery_id: str) -> bool:
     delivery = db.query(Delivery).filter(Delivery.id == delivery_id).first()
     event = db.query(Event).filter(Event.id == delivery.event_id).first()
     endpoint = db.query(Endpoint).filter(Endpoint.id == delivery.endpoint_id).first()
+    
+    # SSRF guard: refuse to deliver to internal/private addresses
+    safe, reason = is_safe_url(endpoint.url)
+    if not safe:
+        print(f"[{worker_id}] SSRF blocked delivery {delivery.id}: {reason}", flush=True)
+        now = datetime.now(timezone.utc)
+        db.add(
+            DeliveryAttempt(
+                id=uuid.uuid4(),
+                delivery_id=delivery.id,
+                attempt_number=delivery.attempt_count,
+                worker_id=worker_id,
+                request_headers={},
+                response_status=None,
+                response_body_snippet=None,
+                duration_ms=0,
+                error_class="ssrf_blocked",
+                started_at=now,
+                finished_at=now,
+            )
+        )
+        delivery.status = "dead_letter"
+        delivery.completed_at = now
+        delivery.last_error_class = "ssrf_blocked"
+        delivery.leased_by = None
+        delivery.lease_expires_at = None
+        db.commit()
+        return True
 
     timestamp = int(time.time())
     raw_body = json.dumps(

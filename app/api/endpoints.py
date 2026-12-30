@@ -11,6 +11,7 @@ from app.schemas import (
     SubscriptionCreate,
     SubscriptionResponse,
 )
+from app.services.url_safety import is_safe_url
 
 router = APIRouter(prefix="/api/v1/endpoints", tags=["endpoints"])
 
@@ -21,6 +22,14 @@ def create_endpoint(
     app_row: Application = Depends(get_current_application),
     db: Session = Depends(get_db),
 ):
+    # SSRF guard: reject obviously unsafe URLs at creation time
+    safe, reason = is_safe_url(body.url)
+    if not safe:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Endpoint URL rejected: {reason}",
+        )
+
     secret = f"whsec_{secrets.token_hex(16)}"
     endpoint = Endpoint(
         id=uuid.uuid4(),
